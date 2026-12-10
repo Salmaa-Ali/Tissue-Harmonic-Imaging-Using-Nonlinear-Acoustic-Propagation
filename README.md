@@ -24,4 +24,4 @@ npm install
 npm run dev
 ```
 
-Open http://127.0.0.1:5173. The dashboard defaults to GPU mode. This machine has an RTX 3050 GPU; the GPU requirements install CuPy plus the CUDA runtime/NVRTC components. See [backend/README.md](backend/README.md) for details.
+Open http://127.0.0.1:5173. The dashboard defaults to GPU mode. the GPU requirements install CuPy plus the CUDA runtime/NVRTC components. See [backend/README.md](backend/README.md) for details.
