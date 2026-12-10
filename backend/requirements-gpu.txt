@@ -1,0 +1,8 @@
+-r requirements.txt
+# The Python solver needs CuPy, NVRTC for compiled elementwise kernels,
+# CUDA runtime headers, and cuFFT for the k-space FFTs. Avoids the full CTK
+# bundle, which also installs large libraries this solver does not use.
+cupy-cuda12x>=14.0,<15
+nvidia-cuda-nvrtc-cu12>=12.0
+nvidia-cuda-runtime-cu12>=12.0
+nvidia-cufft-cu12>=11.0

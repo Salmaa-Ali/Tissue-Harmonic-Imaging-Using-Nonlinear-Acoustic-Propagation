@@ -1,0 +1,9 @@
+__pycache__/
+*.py[cod]
+.venv/
+.venv-gpu/
+backend/.cupy_cache/
+venv/
+node_modules/
+frontend/dist/
+.env
