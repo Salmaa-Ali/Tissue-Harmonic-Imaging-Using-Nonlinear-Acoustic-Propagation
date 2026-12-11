@@ -88,8 +88,8 @@ function StudyTable({ title, rows }) {
     <div className="study-table">
       <h4>{title}</h4>
       <table>
-        <thead><tr><th>Value</th><th>2f₀ RMS (Pa)</th><th>CR (dB)</th><th>CNR</th><th>Axial / lateral FWHM (mm)</th><th>−20 dB widths (mm)</th><th>PSL (dB)</th></tr></thead>
-        <tbody>{rows.map((r, i) => <tr key={i}><td>{r.value}</td><td>{Number(r.harmonic_rms_pa).toExponential(2)}</td><td>{r.cr_db}</td><td>{r.cnr}</td><td>{r.axial_fwhm_mm} / {r.lateral_fwhm_mm}</td><td>{r.axial_width_20db_mm} / {r.lateral_width_20db_mm}</td><td>{r.psl_db}</td></tr>)}</tbody>
+        <thead><tr><th>Value</th><th>Total 2f₀ RMS (Pa)</th><th>Nonlinear excess RMS (Pa)</th><th>Total gain (dB)</th><th>CR (dB)</th><th>CNR</th><th>Axial / lateral FWHM (mm)</th><th>−20 dB widths (mm)</th><th>PSL (dB)</th></tr></thead>
+        <tbody>{rows.map((r, i) => <tr key={i}><td>{r.value}</td><td>{Number(r.harmonic_rms_pa).toExponential(2)}</td><td>{Number(r.nonlinear_excess_rms_pa).toExponential(2)}</td><td>{r.harmonic_gain_db}</td><td>{r.cr_db}</td><td>{r.cnr}</td><td>{r.axial_fwhm_mm} / {r.lateral_fwhm_mm}</td><td>{r.axial_width_20db_mm} / {r.lateral_width_20db_mm}</td><td>{r.psl_db}</td></tr>)}</tbody>
       </table>
     </div>
   );
@@ -145,8 +145,8 @@ export default function App() {
   const pixelAspect = (result?.config?.dx_mm ?? 0.2) / (result?.config?.dz_mm ?? 0.16);
   const fm = result?.metrics?.fundamental, hm = result?.metrics?.harmonic;
   const studyCharts = experiment ? [
-    ['2f₀ RMS vs pressure', experiment.pressure, 'harmonic_rms_pa'],
-    ['2f₀ RMS vs B/A', experiment.bona, 'harmonic_rms_pa'],
+    ['Nonlinear 2f₀ excess vs pressure', experiment.pressure, 'nonlinear_excess_rms_pa'],
+    ['Nonlinear 2f₀ excess vs B/A', experiment.bona, 'nonlinear_excess_rms_pa'],
     ['CNR vs pressure', experiment.pressure, 'cnr'],
     ['CNR vs B/A', experiment.bona, 'cnr'],
     ['CR vs pressure', experiment.pressure, 'cr_db'],
@@ -223,6 +223,7 @@ export default function App() {
               <h3>Linear / nonlinear verification</h3>
               <p>Second-harmonic band RMS: {result.comparison.harmonic_rms_linear_pa.toExponential(3)} Pa (linear) → {result.comparison.harmonic_rms_nonlinear_pa.toExponential(3)} Pa (nonlinear)</p>
               <p>2f₀ gain: <strong>{result.comparison.harmonic_gain_db} dB</strong> · f₀ change: {result.comparison.fundamental_gain_db} dB</p>
+              <p>Nonlinear-minus-linear 2f₀ component: <strong>{result.comparison.harmonic_excess_rms_pa.toExponential(3)} Pa RMS</strong> ({result.comparison.harmonic_excess_db_vs_linear} dB relative to linear-band RMS)</p>
             </section>}
 
             <section className="block signals">

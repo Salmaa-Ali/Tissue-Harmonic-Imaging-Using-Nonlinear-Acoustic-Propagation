@@ -1,0 +1,30 @@
+{
+  "parameters": {
+    "pressure_mpa": 1.5,
+    "bona": 7.0,
+    "f0_mhz": 2.5,
+    "mode": "nonlinear",
+    "seed": 17,
+    "elements": 32,
+    "nx": 272,
+    "nz": 400,
+    "dx_mm": 0.08,
+    "dz_mm": 0.08,
+    "sound_speed": 1540.0,
+    "density": 1050.0,
+    "attenuation_db_cm_mhz": 0.5,
+    "attenuation_power": 1.2,
+    "device": "gpu"
+  },
+  "gpu": "Tesla T4",
+  "python": "3.13.18",
+  "kwave_python": "0.6.2",
+  "cupy": "14.2.0",
+  "reported_rf_sample_rate_mhz": 110.153,
+  "comparison_gains_db": {
+    "fundamental": -0.0,
+    "second_harmonic_total_gain": 0.14,
+    "second_harmonic_nonlinear_excess_db_vs_linear": -14.88,
+    "second_harmonic_nonlinear_excess_rms_pa": 72.075
+  }
+}

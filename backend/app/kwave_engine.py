@@ -60,7 +60,9 @@ def _phantom(c):
     for px, pz, contrast in points:
         ix, iz = np.argmin(abs(x - px)), np.argmin(abs(z - pz))
         density[max(0, ix-1):ix+2, max(0, iz-1):iz+2] *= contrast
-    cx, cz, radius = 0.0, 16.5, 2.0
+    # 5 mm anechoic inclusion: larger than the point-spread width so the
+    # interior ROI is separated from the lesion boundary echoes.
+    cx, cz, radius = 0.0, 16.5, 2.5
     cyst = (x[:, None] - cx)**2 + (z[None, :] - cz)**2 <= radius**2
     # Anechoic means remove the local impedance scatterers while matching the
     # surrounding mean material; a severe impedance step would create a bright
@@ -122,8 +124,10 @@ def _run_kwave(c, nonlinear):
     duration = cycles / f0
     pulse = np.zeros(nt, dtype=np.float32)
     nburst = min(nt, int(duration / dt))
+    # A Hann taper suppresses artificial 2f0 energy from the finite source
+    # burst, keeping the matched linear control a clean harmonic baseline.
     pulse[:nburst] = (c.pressure_mpa * 1e6 * np.sin(2*np.pi*f0*t[:nburst])
-                      * tukey(nburst, alpha=0.25)).astype(np.float32)
+                      * tukey(nburst, alpha=1.0)).astype(np.float32)
     src = kSource()
     src.p_mask = source_mask
     src.p = np.tile(pulse, (c.elements, 1))
@@ -157,7 +161,9 @@ def _das(rf, element_x, x, z, dt, f0, dz_mm, array_z):
         bands[name] = sosfiltfilt(sos, rf, axis=-1).astype(np.float32)
     xx, zz = np.meshgrid(x * 1e-3, z * 1e-3, indexing="ij")
     elem_m = element_x * 1e-3
-    z_rel = zz - (array_z * dz_mm * 1e-3)
+    # Grid z coordinates include the 3 mm image-origin offset. The source is
+    # at the physical depth z[0] + array_z*dz, so remove the full coordinate.
+    z_rel = zz - (z[0] * 1e-3 + array_z * dz_mm * 1e-3)
     # All transmit elements are fired with equal delay: broadside plane-wave
     # transmission has a depth-only transmit travel time. Receive time remains
     # element-specific below.
@@ -196,12 +202,12 @@ def _main_lobe_width(v, spacing, fraction):
 
 
 def _metrics(env, x, z, cyst, point, points):
-    cx, cz, radius = (0.0, 16.5, 2.0)
+    cx, cz, radius = (0.0, 16.5, 2.5)
     rr = (x[:, None]-cx)**2 + (z[None, :]-cz)**2
     # Use the cyst interior, excluding the bright boundary, and a depth-matched
     # annular background. Remove point targets from the background ROI.
-    cyst_roi = rr <= (0.65*radius)**2
-    bg = (rr >= (1.05*radius)**2) & (rr <= (1.35*radius)**2)
+    cyst_roi = rr <= (0.5*radius)**2
+    bg = (rr >= (1.6*radius)**2) & (rr <= (1.9*radius)**2)
     for px, pz, _ in points:
         bg &= (x[:, None]-px)**2 + (z[None, :]-pz)**2 > 0.75**2
     a, b = env[cyst_roi], env[bg]
@@ -281,14 +287,26 @@ def _cached(key): return _simulate(Config.from_dict(json.loads(key)))
 
 def run_experiments(data):
     base=Config.from_dict({**data,"mode":"nonlinear"})
-    # Both proposal sweeps, with the linear case retained as a source-leakage control.
+    # The linear medium is exactly amplitude-scalable with transmit pressure.
+    # Reuse one matched linear RF acquisition as the baseline for both sweeps.
+    linear_base = run_simulation(Config(**{**base.__dict__, "mode":"linear"}).__dict__)
     pressures=[.5,1.,1.5,2.,2.5]
     bonas=[5.,6.25,7.5,8.75,10.]
     def sweep_row(key, value):
         c=Config(**{**base.__dict__,key:value})
         result=run_simulation(c.__dict__)
+        linear_scale = c.pressure_mpa / base.pressure_mpa
+        linear_rf = np.asarray(linear_base["rf"]["channels"],dtype=np.float32) * linear_scale
+        linear_harmonic_rms = linear_base["band_rms_pa"]["harmonic"] * linear_scale
+        excess_rms = _harmonic_excess_rms(result["rf"]["channels"], linear_rf,
+                                          result["rf"]["time_us"], c.f0_mhz*1e6)
+        gain_db = 20*np.log10((result["band_rms_pa"]["harmonic"]+1e-20) /
+                              (linear_harmonic_rms+1e-20))
         return {"value":value,**result["metrics"]["harmonic"],
-                "harmonic_rms_pa":result["band_rms_pa"]["harmonic"]}
+                "harmonic_rms_pa":result["band_rms_pa"]["harmonic"],
+                "linear_harmonic_rms_pa":linear_harmonic_rms,
+                "harmonic_gain_db":round(float(gain_db),2),
+                "nonlinear_excess_rms_pa":round(float(excess_rms),3)}
     return {"pressure":[sweep_row("pressure_mpa",p) for p in pressures],
             "bona":[sweep_row("bona",b) for b in bonas]}
 
@@ -302,13 +320,33 @@ def run_comparison(data):
                                     (linear["band_rms_pa"]["fundamental"]+1e-20))
     harmonic_gain = 20*np.log10((nonlinear["band_rms_pa"]["harmonic"]+1e-20) /
                                  (linear["band_rms_pa"]["harmonic"]+1e-20))
+    harmonic_excess = _harmonic_excess_rms(
+        nonlinear["rf"]["channels"], linear["rf"]["channels"],
+        nonlinear["rf"]["time_us"], base.f0_mhz*1e6)
     return {
         **nonlinear,
         "comparison": {
             "linear": {key: linear[key] for key in ("rf", "spectrum", "images_db", "metrics", "band_rms_pa")},
             "fundamental_gain_db": round(float(fundamental_gain), 2),
             "harmonic_gain_db": round(float(harmonic_gain), 2),
+            "harmonic_excess_rms_pa": round(float(harmonic_excess), 3),
+            "harmonic_excess_db_vs_linear": round(float(20*np.log10(
+                (harmonic_excess+1e-20)/(linear["band_rms_pa"]["harmonic"]+1e-20))),2),
             "harmonic_rms_linear_pa": linear["band_rms_pa"]["harmonic"],
             "harmonic_rms_nonlinear_pa": nonlinear["band_rms_pa"]["harmonic"],
         },
     }
+
+
+def _harmonic_excess_rms(nonlinear_rf, linear_rf, time_us, f0):
+    """RMS of the matched nonlinear-minus-linear receive RF in the 2f0 band."""
+    time_s = np.asarray(time_us,dtype=np.float64) * 1e-6
+    dt = float(time_s[1]-time_s[0])
+    fs = 1.0/dt
+    center = 2.0*f0
+    sos = butter(4,[center*.68,center*1.32],btype="bandpass",fs=fs,output="sos")
+    nonlinear_band = sosfiltfilt(sos,np.asarray(nonlinear_rf,dtype=np.float32),axis=-1)
+    linear_band = sosfiltfilt(sos,np.asarray(linear_rf,dtype=np.float32),axis=-1)
+    echo_start = min(nonlinear_band.shape[-1]-1,int(2.5e-6/dt))
+    residual = nonlinear_band[:,echo_start:] - linear_band[:,echo_start:]
+    return float(np.sqrt(np.mean(residual.astype(np.float64)**2)))
