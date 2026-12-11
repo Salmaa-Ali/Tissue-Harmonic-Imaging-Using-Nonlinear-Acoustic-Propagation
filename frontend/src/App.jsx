@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Play, Waves } from 'lucide-react';
 
 const API = import.meta.env.VITE_API_URL || 'http://127.0.0.1:8000/api';
-const DEFAULTS = { pressure_mpa: 1.5, bona: 7, f0_mhz: 2.5, mode: 'nonlinear', seed: 17, device: 'gpu' };
+const DEFAULTS = { pressure_mpa: 1.5, bona: 7, f0_mhz: 2.5, mode: 'nonlinear', tx_mode: 'focused', focus_x_mm: 0, focus_z_mm: 20, seed: 17, device: 'gpu' };
 
 const METRICS = [
   ['Contrast ratio', 'cr_db', 'dB'],
@@ -171,6 +171,12 @@ export default function App() {
             <h2>Transmit</h2>
             <Slider label="Peak pressure" value={params.pressure_mpa} min={0.5} max={2.5} step={0.1} unit="MPa" onChange={v => update('pressure_mpa', v)} />
             <Slider label="Center frequency" value={params.f0_mhz} min={1.5} max={3} step={0.1} unit="MHz" onChange={v => update('f0_mhz', v)} />
+            <div className="field">
+              <span>Beam mode</span>
+              <div className="segmented" role="group" aria-label="Beam mode">
+                {['focused', 'plane'].map(m => <button key={m} aria-pressed={params.tx_mode === m} onClick={() => update('tx_mode', m)}>{m[0].toUpperCase() + m.slice(1)}</button>)}
+              </div>
+            </div>
           </section>
           <section>
             <h2>Tissue</h2>

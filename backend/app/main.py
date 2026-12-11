@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .kwave_engine import run_comparison, run_experiments, run_simulation
+from .kwave_engine import run_comparison, run_experiments, run_grid_convergence, run_seed_repeats, run_simulation
 
 app = FastAPI(title="K-Wave Tissue Harmonic Imaging API", version="2.0.0")
 app.add_middleware(
@@ -66,6 +66,16 @@ def create_experiment(params: dict):
 @app.post("/api/comparisons")
 def create_comparison(params: dict):
     return _submit("comparison", params, run_comparison)
+
+
+@app.post("/api/seed-repeats")
+def create_seed_repeats(params: dict):
+    return _submit("seed_repeats", params, run_seed_repeats)
+
+
+@app.post("/api/grid-convergence")
+def create_grid_convergence(params: dict):
+    return _submit("grid_convergence", params, run_grid_convergence)
 
 
 @app.get("/api/jobs/{job_id}")

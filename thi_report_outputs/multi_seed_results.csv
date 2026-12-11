@@ -1,0 +1,4 @@
+seed,harmonic_excess_rms_pa,harmonic_gain_db,fundamental_gain_db,cr_fundamental_db,cr_harmonic_db,cnr_fundamental,cnr_harmonic
+17,58.531,5.3,-0.01,-8.71,12.3,1.146,0.954
+29,53.25,5.25,-0.01,-9.13,10.11,1.128,0.891
+43,51.43,4.48,-0.01,-9.05,10.46,1.099,1.004
