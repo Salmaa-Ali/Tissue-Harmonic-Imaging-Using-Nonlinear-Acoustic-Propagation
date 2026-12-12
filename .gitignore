@@ -8,3 +8,11 @@ node_modules/
 frontend/dist/
 .env
 thi_report_outputs_updated/cupy_cache/
+# Simulation caches
+backend/.sim_cache/
+__pycache__/
+*.pyc
+
+# Other cache files
+.cache/
+cache/
