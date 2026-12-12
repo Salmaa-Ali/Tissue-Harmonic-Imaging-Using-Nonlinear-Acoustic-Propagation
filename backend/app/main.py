@@ -8,7 +8,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from .kwave_engine import run_comparison, run_experiments, run_grid_convergence, run_seed_repeats, run_simulation
+from .kwave_engine import run_comparison, run_experiments, run_focused_scan, run_grid_convergence, run_seed_repeats, run_simulation
 
 app = FastAPI(title="K-Wave Tissue Harmonic Imaging API", version="2.0.0")
 app.add_middleware(
@@ -24,17 +24,19 @@ pool = ThreadPoolExecutor(max_workers=1)
 jobs: dict[str, dict] = {}
 
 
-def _submit(kind, params, operation):
+def _submit(kind, params, operation, supports_progress=False):
     job_id = str(uuid4())
     jobs[job_id] = {"id": job_id, "kind": kind, "status": "queued", "progress": 0,
                     "message": "Waiting for a simulation worker", "created_at": datetime.now(timezone.utc).isoformat(),
                     "result": None, "error": None}
+    def progress_cb(pct, msg):
+        jobs[job_id].update(progress=pct, message=msg)
     def work():
         jobs[job_id].update(status="running", progress=10, message="Building heterogeneous phantom and k-Wave grid")
         try:
-            jobs[job_id].update(progress=35, message="Running full-wave propagation and acquiring array RF")
-            result = operation(params)
-            jobs[job_id].update(progress=85, message="Filtering, beamforming and evaluating image quality")
+            jobs[job_id].update(progress=20, message="Running full-wave propagation and acquiring array RF")
+            result = operation(params, progress_cb=progress_cb) if supports_progress else operation(params)
+            jobs[job_id].update(progress=95, message="Filtering, beamforming and evaluating image quality")
             jobs[job_id].update(status="complete", progress=100, message="Simulation ready", result=result)
         except Exception as exc:
             jobs[job_id].update(status="failed", progress=100, message="Simulation failed", error=str(exc))
@@ -60,12 +62,17 @@ def create_simulation(params: dict):
 
 @app.post("/api/experiments")
 def create_experiment(params: dict):
-    return _submit("experiment", params, run_experiments)
+    return _submit("experiment", params, run_experiments, supports_progress=True)
 
 
 @app.post("/api/comparisons")
 def create_comparison(params: dict):
-    return _submit("comparison", params, run_comparison)
+    return _submit("comparison", params, run_comparison, supports_progress=True)
+
+
+@app.post("/api/focused-scan")
+def create_focused_scan(params: dict):
+    return _submit("focused_scan", params, run_focused_scan, supports_progress=True)
 
 
 @app.post("/api/seed-repeats")

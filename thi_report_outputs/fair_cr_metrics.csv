@@ -1,0 +1,9 @@
+Acquisition,Case,Band,cr_db,cnr
+Plane wave,Linear control (plane),fundamental,-13.05,1.468
+Plane wave,Linear control (plane),harmonic,-1.32,0.15
+Plane wave,Nonlinear tissue (plane),fundamental,-13.06,1.468
+Plane wave,Nonlinear tissue (plane),harmonic,-0.06,0.006
+Focused scan (23 lines),Linear control (focused scan),fundamental,-25.45,2.122
+Focused scan (23 lines),Linear control (focused scan),harmonic,0.23,0.023
+Focused scan (23 lines),Nonlinear tissue (focused scan),fundamental,-25.44,2.122
+Focused scan (23 lines),Nonlinear tissue (focused scan),harmonic,-5.21,0.509

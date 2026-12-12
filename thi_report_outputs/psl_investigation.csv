@@ -1,0 +1,5 @@
+Medium,Band,fwhm_mm,psl_db,off_axis_gt3mm_peak_db
+Homogeneous point target,fundamental,1.716,-15.38,-25.03
+Scattering phantom,fundamental,1.754,-6.98,-14.9
+Homogeneous point target,harmonic,0.899,-13.41,-13.41
+Scattering phantom,harmonic,0.792,-13.21,-30.81

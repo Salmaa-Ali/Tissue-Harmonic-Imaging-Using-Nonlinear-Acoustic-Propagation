@@ -1,5 +1,5 @@
 Case,Band,cr_db,cnr,axial_fwhm_mm,lateral_fwhm_mm,axial_width_20db_mm,lateral_width_20db_mm,psl_db
-Linear control,fundamental,-8.71,1.146,0.71,1.863,2.683,5.138,-7.31
-Linear control,harmonic,6.95,0.538,1.035,0.934,4.8,2.445,-13.67
-Nonlinear tissue,fundamental,-8.71,1.146,0.71,1.863,2.684,5.138,-7.3
-Nonlinear tissue,harmonic,12.3,0.954,0.933,0.337,2.502,1.063,-7.95
+Linear control,fundamental,-9.53,1.419,1.897,1.753,4.488,5.231,-6.99
+Linear control,harmonic,11.91,0.604,1.206,0.95,3.149,2.233,-11.45
+Nonlinear tissue,fundamental,-9.53,1.42,1.898,1.754,4.488,5.231,-6.98
+Nonlinear tissue,harmonic,7.9,0.421,0.536,0.792,0.711,1.855,-13.21

@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
+import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -38,6 +40,7 @@ class Config:
     tx_mode: str = "focused"
     focus_x_mm: float = 0.0
     focus_z_mm: float = 20.0
+    phantom_mode: str = "full"
     device: str = "gpu"
 
     @classmethod
@@ -50,30 +53,63 @@ def _db(a, dr=50.0):
     return np.clip(20 * np.log10(np.maximum(a / peak, 1e-6)), -dr, 0)
 
 
-def _phantom(c):
-    x = (np.arange(c.nx) - (c.nx - 1) / 2) * c.dx_mm
-    z = np.arange(c.nz) * c.dz_mm + 3.0
-    rng = np.random.default_rng(c.seed)
-    # Weak pixel-scale impedance variations create fully developed speckle.
-    density = np.full((c.nx, c.nz), c.density, dtype=np.float32)
-    sound = np.full((c.nx, c.nz), c.sound_speed, dtype=np.float32)
-    density *= (1 + rng.normal(0, 0.012, density.shape)).astype(np.float32)
-    sound *= (1 + rng.normal(0, 0.002, sound.shape)).astype(np.float32)
+@lru_cache(maxsize=8)
+def _reference_speckle_field(seed):
+    """Fixed physical random scatterer field (sigma=0.08 mm) independent of grid spacing."""
+    from scipy.ndimage import gaussian_filter
+    rng = np.random.default_rng(seed)
+    x_ref = np.arange(-12.0, 12.001, 0.02, dtype=np.float64)
+    z_ref = np.arange(2.5, 36.001, 0.02, dtype=np.float64)
+    sigma_cells = 0.08 / 0.02
+    d_field = gaussian_filter(rng.normal(0.0, 1.0, (len(x_ref), len(z_ref))), sigma=sigma_cells)
+    c_field = gaussian_filter(rng.normal(0.0, 1.0, (len(x_ref), len(z_ref))), sigma=sigma_cells)
+    d_field = (d_field / max(float(np.std(d_field)), 1e-12) * 0.012).astype(np.float32)
+    c_field = (c_field / max(float(np.std(c_field)), 1e-12) * 0.002).astype(np.float32)
+    return x_ref, z_ref, d_field, c_field
+
+
+def _add_physical_point_target(density, x, z, px, pz, contrast, dx_mm, dz_mm, sigma_pt=0.08):
+    """Add a fixed physical-size Gaussian point target conserving integrated 2D contrast."""
+    r2 = (x[:, None] - px) ** 2 + (z[None, :] - pz) ** 2
+    mask = r2 <= (3.5 * sigma_pt) ** 2
+    w = np.exp(-0.5 * r2[mask] / (sigma_pt ** 2))
+    ref_area = 0.08 * 0.08
+    w_norm = w * (ref_area / (max(float(np.sum(w)), 1e-12) * dx_mm * dz_mm))
+    density[mask] *= (1.0 + (contrast - 1.0) * w_norm).astype(np.float32)
+
+
+@lru_cache(maxsize=8)
+def _phantom_cached(nx, nz, dx_mm, dz_mm, sound_speed, density_val, seed, phantom_mode):
+    from scipy.interpolate import RegularGridInterpolator
+    x = (np.arange(nx) - (nx - 1) / 2) * dx_mm
+    z = np.arange(nz) * dz_mm + 3.0
+    density = np.full((nx, nz), density_val, dtype=np.float32)
+    sound = np.full((nx, nz), sound_speed, dtype=np.float32)
+    if phantom_mode == "point_only":
+        points = [(0.0, 21.5, 1.25)]
+        _add_physical_point_target(density, x, z, *points[0], dx_mm, dz_mm)
+        cx, cz, radius = 0.0, 17.5, 2.0
+        cyst = np.zeros_like(density, dtype=bool)
+        return x, z, density, sound, cyst, (cx, cz, radius), points
+    x_ref, z_ref, d_field, c_field = _reference_speckle_field(seed)
+    xx, zz = np.meshgrid(x, z, indexing="ij")
+    pts = np.column_stack([xx.ravel(), zz.ravel()])
+    d_interp = RegularGridInterpolator((x_ref, z_ref), d_field, bounds_error=False, fill_value=0.0)(pts).reshape(density.shape)
+    c_interp = RegularGridInterpolator((x_ref, z_ref), c_field, bounds_error=False, fill_value=0.0)(pts).reshape(sound.shape)
+    density *= (1.0 + d_interp).astype(np.float32)
+    sound *= (1.0 + c_interp).astype(np.float32)
     points = [(-2.0, 12.0, 1.20), (0.0, 21.5, 1.25), (2.0, 25.5, 1.20)]
     for px, pz, contrast in points:
-        ix, iz = np.argmin(abs(x - px)), np.argmin(abs(z - pz))
-        # One-cell inclusions approximate compact point targets for PSF tests.
-        density[ix, iz] *= contrast
-    # 4 mm diameter anechoic inclusion: larger than the point-spread width so the
-    # interior ROI is separated from the lesion boundary echoes.
+        _add_physical_point_target(density, x, z, px, pz, contrast, dx_mm, dz_mm)
     cx, cz, radius = 0.0, 17.5, 2.0
     cyst = (x[:, None] - cx)**2 + (z[None, :] - cz)**2 <= radius**2
-    # Anechoic means remove the local impedance scatterers while matching the
-    # surrounding mean material; a severe impedance step would create a bright
-    # reflective shell instead of a dark, non-scattering lesion.
-    density[cyst] = c.density
-    sound[cyst] = c.sound_speed
+    density[cyst] = density_val
+    sound[cyst] = sound_speed
     return x, z, density, sound, cyst, (cx, cz, radius), points
+
+
+def _phantom(c):
+    return _phantom_cached(c.nx, c.nz, c.dx_mm, c.dz_mm, c.sound_speed, c.density, c.seed, c.phantom_mode)
 
 
 def _run_kwave(c, nonlinear):
@@ -145,6 +181,8 @@ def _run_kwave(c, nonlinear):
     pulse_t = np.arange(nt)
     for ei, delay in enumerate(delays):
         source_p[ei] = np.interp(pulse_t-delay/dt, pulse_t, pulse, left=0, right=0)
+    # Preserve physical monopole source strength across dx for discrete 1-cell elements.
+    source_p *= np.float32(0.08 / c.dx_mm)
     src = kSource()
     src.p_mask = source_mask
     src.p = source_p
@@ -178,7 +216,7 @@ def _gate_rf(rf, dt, mute_start_s=5.5e-6, echo_start_s=6.0e-6):
     return gated
 
 
-def _das(rf, element_x, x, z, dt, f0, dz_mm, array_z, tx_delays, sound_speed=1540.0, cycles=4):
+def _das(rf, element_x, x, z, dt, f0, dz_mm, array_z, tx_delays, sound_speed=1540.0, cycles=4, x_indices=None):
     fs = 1 / dt
     nyquist = fs / 2
     bands = {}
@@ -191,7 +229,8 @@ def _das(rf, element_x, x, z, dt, f0, dz_mm, array_z, tx_delays, sound_speed=154
             raise ValueError("Grid time step is too large to resolve the second harmonic")
         sos = butter(6, [low, high], btype="bandpass", fs=fs, output="sos")
         bands[name] = sosfiltfilt(sos, rf, axis=-1).astype(np.float32)
-    xx, zz = np.meshgrid(x * 1e-3, z * 1e-3, indexing="ij")
+    x_eval = x if x_indices is None else x[x_indices]
+    xx, zz = np.meshgrid(x_eval * 1e-3, z * 1e-3, indexing="ij")
     elem_m = element_x * 1e-3
     # Grid z coordinates include the 3 mm image-origin offset. The source is
     # at the physical depth z[0] + array_z*dz, so remove the full coordinate.
@@ -240,11 +279,59 @@ def _main_lobe_width(v, spacing, fraction):
     return float(max(0.0, x_right - x_left) * spacing)
 
 
+def _psl_from_profile(lateral):
+    """Compute peak sidelobe level (dB) and return main-lobe null/PSL indices."""
+    from scipy.signal import find_peaks
+    if not lateral.size:
+        return 0.0, 0, None, None, None
+    center = int(np.argmax(lateral))
+    peak = max(float(lateral[center]), 1e-12)
+    half = peak * 0.5
+    main = np.flatnonzero(lateral >= half)
+    side = lateral.copy()
+    left_edge = int(main[0]) if main.size else center
+    right_edge = int(main[-1]) if main.size else center
+    if main.size:
+        nulls, _ = find_peaks(-lateral)
+        left_null = nulls[nulls < int(main[0])]
+        right_null = nulls[nulls > int(main[-1])]
+        if not left_null.size:
+            left_null = nulls[nulls < center]
+        if not right_null.size:
+            right_null = nulls[nulls > center]
+        if left_null.size:
+            left_edge = int(left_null[-1])
+        if right_null.size:
+            right_edge = int(right_null[0])
+        side[left_edge:right_edge + 1] = 0.0
+    psl_idx = int(np.argmax(side)) if np.any(side > 0) else None
+    psl_val = float(side[psl_idx]) if psl_idx is not None else 1e-12
+    psl_db = float(20.0 * np.log10(max(psl_val, 1e-12) / peak))
+    return psl_db, center, left_edge, right_edge, psl_idx
+
+
+def _extract_psf_profiles(env, x, z, point, ax_half_mm=2.4, lat_half_mm=4.5):
+    """Extract local axial and lateral PSF profiles around a point target using physical mm windows."""
+    dx_mm = float(x[1] - x[0])
+    dz_mm = float(z[1] - z[0])
+    ix, iz = int(np.argmin(abs(x - point[0]))), int(np.argmin(abs(z - point[1])))
+    half_ax = max(15, int(round(ax_half_mm / dz_mm)))
+    half_lat = max(25, int(round(lat_half_mm / dx_mm)))
+    ax0, ax1 = max(0, iz - half_ax), min(len(z), iz + half_ax + 1)
+    lx0, lx1 = max(0, ix - half_lat), min(len(x), ix + half_lat + 1)
+    local = env[lx0:lx1, ax0:ax1]
+    rel_x, rel_z = np.unravel_index(int(np.argmax(local)), local.shape)
+    pk_x, pk_z = lx0 + int(rel_x), ax0 + int(rel_z)
+    axial = env[pk_x, ax0:ax1]
+    lateral = env[lx0:lx1, pk_z]
+    return x[lx0:lx1], z[ax0:ax1], lateral, axial, float(x[pk_x]), float(z[pk_z])
+
+
 def _metrics(env, x, z, cyst_geometry, point, points):
     cx, cz, radius = cyst_geometry
     rr = (x[:, None]-cx)**2 + (z[None, :]-cz)**2
     # Use the cyst interior, excluding the boundary, and depth-matched lateral
-    # background ROIs inside the illuminated beam. Remove point targets from bg.
+    # background ROIs. Remove point targets from bg.
     cyst_roi = rr <= (0.65*radius)**2
     bg = ((np.abs(z[None, :]-cz) <= 0.65*radius)
           & (np.abs(x[:, None]-cx) >= 1.35*radius)
@@ -253,38 +340,15 @@ def _metrics(env, x, z, cyst_geometry, point, points):
         bg &= (x[:, None]-px)**2 + (z[None, :]-pz)**2 > 0.75**2
     a, b = env[cyst_roi], env[bg]
     ma, mb = float(np.mean(a)+1e-12), float(np.mean(b)+1e-12)
-    ix, iz = np.argmin(abs(x-point[0])), np.argmin(abs(z-point[1]))
-    # Restrict PSF profiles to the selected point target and locate its local peak.
-    ax0, ax1 = max(0, iz-30), min(len(z), iz+31)
-    lx0, lx1 = max(0, ix-40), min(len(x), ix+41)
-    local = env[lx0:lx1, ax0:ax1]
-    rel_x, rel_z = np.unravel_index(int(np.argmax(local)), local.shape)
-    pk_x, pk_z = lx0 + int(rel_x), ax0 + int(rel_z)
-    axial = env[pk_x, ax0:ax1]
-    lateral = env[lx0:lx1, pk_z]
-    peak = max(float(local[rel_x, rel_z]), 1e-12)
-    # Exclude the central main lobe through its nearest -6 dB samples.
-    half = peak * 0.5
-    main = np.flatnonzero(lateral >= half)
-    side = lateral.copy()
-    if main.size:
-        # Estimate the main-lobe extent from first local minima (null proxies).
-        from scipy.signal import find_peaks
-        nulls,_=find_peaks(-lateral)
-        center=int(np.argmax(lateral))
-        left_null=nulls[nulls<center]
-        right_null=nulls[nulls>center]
-        left_edge=int(left_null[-1]) if left_null.size else int(main[0])
-        right_edge=int(right_null[0]) if right_null.size else int(main[-1])
-        side[left_edge:right_edge+1]=0
-    psl = 20*np.log10(max(float(np.max(side)),1e-12)/peak)
+    _, _, lateral, axial, _, _ = _extract_psf_profiles(env, x, z, point)
+    psl, _, _, _, _ = _psl_from_profile(lateral)
     return {"cr_db": round(float(20*np.log10(ma/mb)), 2),
             "cnr": round(float(abs(mb-ma)/np.sqrt(np.var(a)+np.var(b)+1e-12)), 3),
             "axial_fwhm_mm": round(_fwhm(axial, z[1]-z[0]), 3),
             "lateral_fwhm_mm": round(_fwhm(lateral, x[1]-x[0]), 3),
             "axial_width_20db_mm": round(_main_lobe_width(axial, z[1]-z[0], 0.1), 3),
             "lateral_width_20db_mm": round(_main_lobe_width(lateral, x[1]-x[0], 0.1), 3),
-            "psl_db": round(float(psl),2)}
+            "psl_db": round(float(psl), 2)}
 
 
 def _simulate(c):
@@ -341,6 +405,7 @@ def _simulate(c):
 def run_simulation(data):
     c=Config.from_dict(data)
     if c.mode not in {"linear","nonlinear"}: raise ValueError("mode must be linear or nonlinear")
+    if c.phantom_mode not in {"full","point_only"}: raise ValueError("phantom_mode must be full or point_only")
     if not .5 <= c.pressure_mpa <= 2.5 or not 5 <= c.bona <= 10 or not 1.5 <= c.f0_mhz <= 3:
         raise ValueError("Parameters must be pressure 0.5–2.5 MPa, B/A 5–10, and f0 1.5–3 MHz")
     if c.device not in {"cpu","gpu"}: raise ValueError("device must be cpu or gpu")
@@ -348,36 +413,79 @@ def run_simulation(data):
     return _cached(key)
 
 
-@lru_cache(maxsize=4)
+_SIM_CACHE_DIR = Path(__file__).resolve().parents[1] / ".sim_cache"
+
+
+def _disk_cache_path(kind, payload):
+    raw = json.dumps({"kind": kind, "payload": payload}, sort_keys=True).encode("utf-8")
+    digest = hashlib.sha256(raw).hexdigest()[:24]
+    return _SIM_CACHE_DIR / f"{kind}_{digest}.json.gz"
+
+
+def _disk_cache_get(kind, payload):
+    path = _disk_cache_path(kind, payload)
+    if path.exists():
+        try:
+            with gzip.open(path, "rt", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+    return None
+
+
+def _disk_cache_set(kind, payload, result):
+    try:
+        _SIM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        path = _disk_cache_path(kind, payload)
+        with gzip.open(path, "wt", encoding="utf-8") as f:
+            json.dump(result, f)
+    except Exception:
+        pass
+
+
+@lru_cache(maxsize=16)
 def _cached(key): return _simulate(Config.from_dict(json.loads(key)))
 
 
-def run_experiments(data):
-    base=Config.from_dict({**data,"mode":"nonlinear"})
-    pressures=[.5,1.,1.5,2.,2.5]
-    bonas=[5.,6.25,7.5,8.75,10.]
+def run_experiments(data, progress_cb=None):
+    base = Config.from_dict({**data, "mode": "nonlinear"})
+    cache_payload = {**base.__dict__}
+    cached = _disk_cache_get("experiments", cache_payload)
+    if cached is not None:
+        if progress_cb:
+            progress_cb(95, "Loaded cached parameter sweeps")
+        return cached
+    pressures = [.5, 1., 1.5, 2., 2.5]
+    bonas = [5., 6.25, 7.5, 8.75, 10.]
+    total_steps = len(pressures) + len(bonas)
+    done_steps = 0
+
     def sweep_row(key, value):
-        c=Config(**{**base.__dict__,key:value})
-        result=run_simulation(c.__dict__)
-        # Run the exact matched linear condition at every sweep point. This
-        # avoids assuming perfect linear amplitude scaling across discretized runs.
-        # B/A is inactive with BonA=None; canonicalize it for cache reuse on
-        # the B/A sweep while retaining identical geometry and pressure.
-        linear_bona=base.bona if key=="bona" else c.bona
-        linear=run_simulation(Config(**{**c.__dict__,"mode":"linear","bona":linear_bona}).__dict__)
-        linear_rf=np.asarray(linear["rf"]["channels"],dtype=np.float32)
-        linear_harmonic_rms=linear["band_rms_pa"]["harmonic"]
+        nonlocal done_steps
+        c = Config(**{**base.__dict__, key: value})
+        result = run_simulation(c.__dict__)
+        linear_bona = base.bona if key == "bona" else c.bona
+        linear = run_simulation(Config(**{**c.__dict__, "mode": "linear", "bona": linear_bona}).__dict__)
+        linear_rf = np.asarray(linear["rf"]["channels"], dtype=np.float32)
+        linear_harmonic_rms = linear["band_rms_pa"]["harmonic"]
         excess_rms = _harmonic_excess_rms(result["rf"]["channels"], linear_rf,
-                                          result["rf"]["time_us"], c.f0_mhz*1e6)
-        gain_db = 20*np.log10((result["band_rms_pa"]["harmonic"]+1e-20) /
-                              (linear_harmonic_rms+1e-20))
-        return {"value":value,**result["metrics"]["harmonic"],
-                "harmonic_rms_pa":result["band_rms_pa"]["harmonic"],
-                "linear_harmonic_rms_pa":linear_harmonic_rms,
-                "harmonic_gain_db":round(float(gain_db),2),
-                "nonlinear_excess_rms_pa":round(float(excess_rms),3)}
-    return {"pressure":[sweep_row("pressure_mpa",p) for p in pressures],
-            "bona":[sweep_row("bona",b) for b in bonas]}
+                                          result["rf"]["time_us"], c.f0_mhz * 1e6)
+        gain_db = 20 * np.log10((result["band_rms_pa"]["harmonic"] + 1e-20) /
+                                (linear_harmonic_rms + 1e-20))
+        done_steps += 1
+        if progress_cb:
+            pct = 15 + int(75 * done_steps / total_steps)
+            progress_cb(pct, f"Sweep {done_steps}/{total_steps} ({key}={value})")
+        return {"value": value, **result["metrics"]["harmonic"],
+                "harmonic_rms_pa": result["band_rms_pa"]["harmonic"],
+                "linear_harmonic_rms_pa": linear_harmonic_rms,
+                "harmonic_gain_db": round(float(gain_db), 2),
+                "nonlinear_excess_rms_pa": round(float(excess_rms), 3)}
+
+    out = {"pressure": [sweep_row("pressure_mpa", p) for p in pressures],
+           "bona": [sweep_row("bona", b) for b in bonas]}
+    _disk_cache_set("experiments", cache_payload, out)
+    return out
 
 
 def run_seed_repeats(data, seeds=(17, 29, 43)):
@@ -405,37 +513,95 @@ def run_seed_repeats(data, seeds=(17, 29, 43)):
     return {"records":records,"summary":summary,"n":len(records)}
 
 
-def run_grid_convergence(data, spacings=(.08,.06,.04)):
+def _smooth_grid_size(target, pml=16):
+    """Smallest even integer >= target where n + 2*pml has prime factors <= 7 for fast cuFFT."""
+    n = max(64, int(round(target)))
+    n += n % 2
+    while True:
+        m = n + 2 * pml
+        for p in (2, 3, 5, 7):
+            while m % p == 0:
+                m //= p
+        if m == 1:
+            return n
+        n += 2
+
+
+def run_grid_convergence(data, spacings=(0.08, 0.06, 0.05, 0.04), return_images=False):
     """Paired linear/nonlinear grid study over the same physical field of view."""
-    base=Config.from_dict(data); rows=[]
-    width_mm=base.nx*base.dx_mm; depth_mm=base.nz*base.dz_mm
+    base = Config.from_dict(data)
+    rows = []
+    snapshots = []
+    width_mm = base.nx * base.dx_mm
+    depth_mm = base.nz * base.dz_mm
+    lambda_2f0_mm = (base.sound_speed / (2.0 * base.f0_mhz * 1e6)) * 1e3
     for spacing in spacings:
-        nx=max(64,int(round(width_mm/spacing))); nz=max(64,int(round(depth_mm/spacing)))
-        c=Config(**{**base.__dict__,"nx":nx,"nz":nz,"dx_mm":spacing,"dz_mm":spacing})
+        nx = _smooth_grid_size(width_mm / spacing)
+        nz = _smooth_grid_size(depth_mm / spacing)
+        c = Config(**{**base.__dict__, "nx": nx, "nz": nz, "dx_mm": spacing, "dz_mm": spacing})
+        cfl = 0.18
+        dt_s = cfl * (spacing * 1e-3) / (base.sound_speed * 1.03)
         try:
-            paired=run_comparison(c.__dict__)
+            paired = run_comparison(c.__dict__)
         except Exception as exc:
-            message=str(exc).lower()
-            if any(term in message for term in ("out of memory","memory allocation","cuda_error_out_of_memory")):
-                rows.append({"spacing_mm":spacing,"nx":nx,"nz":nz,"status":"skipped: GPU memory limit"})
+            message = str(exc).lower()
+            if any(term in message for term in ("out of memory", "memory allocation", "cuda_error_out_of_memory")):
+                rows.append({"spacing_mm": spacing, "nx": nx, "nz": nz, "status": "skipped: GPU memory limit"})
                 break
             raise
-        rows.append({"spacing_mm":spacing,"nx":nx,"nz":nz,"status":"completed",
-                     "fundamental_rms_pa":paired["band_rms_pa"]["fundamental"],
-                     "harmonic_rms_pa":paired["band_rms_pa"]["harmonic"],
-                     "linear_harmonic_rms_pa":paired["comparison"]["harmonic_rms_linear_pa"],
-                     "harmonic_excess_rms_pa":paired["comparison"]["harmonic_excess_rms_pa"],
-                     "harmonic_gain_db":paired["comparison"]["harmonic_gain_db"],
-                     "harmonic_cr_db":paired["metrics"]["harmonic"]["cr_db"],
-                     "harmonic_cnr":paired["metrics"]["harmonic"]["cnr"]})
-    return rows
+        m_f0 = paired["metrics"]["fundamental"]
+        m_2f0 = paired["metrics"]["harmonic"]
+        rows.append({
+            "spacing_mm": spacing,
+            "nx": nx,
+            "nz": nz,
+            "cfl": cfl,
+            "dt_ns": round(dt_s * 1e9, 3),
+            "fs_mhz": paired["rf_sample_rate_mhz"],
+            "ppw_2f0": round(lambda_2f0_mm / spacing, 2),
+            "status": "completed",
+            "fundamental_rms_pa": paired["band_rms_pa"]["fundamental"],
+            "harmonic_rms_pa": paired["band_rms_pa"]["harmonic"],
+            "linear_harmonic_rms_pa": paired["comparison"]["harmonic_rms_linear_pa"],
+            "harmonic_excess_rms_pa": paired["comparison"]["harmonic_excess_rms_pa"],
+            "harmonic_gain_db": paired["comparison"]["harmonic_gain_db"],
+            "fundamental_axial_fwhm_mm": m_f0["axial_fwhm_mm"],
+            "fundamental_lateral_fwhm_mm": m_f0["lateral_fwhm_mm"],
+            "fundamental_psl_db": m_f0["psl_db"],
+            "harmonic_axial_fwhm_mm": m_2f0["axial_fwhm_mm"],
+            "harmonic_lateral_fwhm_mm": m_2f0["lateral_fwhm_mm"],
+            "harmonic_psl_db": m_2f0["psl_db"],
+            "harmonic_cr_db": m_2f0["cr_db"],
+            "harmonic_cnr": m_2f0["cnr"],
+        })
+        if return_images:
+            snapshots.append({
+                "spacing_mm": spacing,
+                "x_mm": paired["x_mm"],
+                "z_mm": paired["z_mm"],
+                "harmonic_db": paired["images_db"]["harmonic"],
+                "fundamental_db": paired["images_db"]["fundamental"],
+            })
+    return (rows, snapshots) if return_images else rows
 
 
-def run_comparison(data):
+def run_comparison(data, progress_cb=None):
     """Matched linear/nonlinear acquisition to verify harmonic generation."""
     base = Config.from_dict(data)
+    cache_payload = {**base.__dict__, "mode": "comparison"}
+    cached = _disk_cache_get("comparison", cache_payload)
+    if cached is not None:
+        if progress_cb:
+            progress_cb(95, "Loaded cached matched control")
+        return cached
+    if progress_cb:
+        progress_cb(25, "Running linear control propagation")
     linear = run_simulation(Config(**{**base.__dict__, "mode": "linear"}).__dict__)
+    if progress_cb:
+        progress_cb(60, "Running nonlinear tissue propagation")
     nonlinear = run_simulation(Config(**{**base.__dict__, "mode": "nonlinear"}).__dict__)
+    if progress_cb:
+        progress_cb(85, "Computing harmonic residual and metrics")
     fundamental_gain = 20*np.log10((nonlinear["band_rms_pa"]["fundamental"]+1e-20) /
                                     (linear["band_rms_pa"]["fundamental"]+1e-20))
     harmonic_gain = 20*np.log10((nonlinear["band_rms_pa"]["harmonic"]+1e-20) /
@@ -443,7 +609,7 @@ def run_comparison(data):
     harmonic_excess = _harmonic_excess_rms(
         nonlinear["rf"]["channels"], linear["rf"]["channels"],
         nonlinear["rf"]["time_us"], base.f0_mhz*1e6)
-    return {
+    out = {
         **nonlinear,
         "comparison": {
             "linear": {key: linear[key] for key in ("rf", "spectrum", "images_db", "image_peak_pa", "metrics", "band_rms_pa")},
@@ -456,6 +622,89 @@ def run_comparison(data):
             "harmonic_rms_nonlinear_pa": nonlinear["band_rms_pa"]["harmonic"],
         },
     }
+    _disk_cache_set("comparison", cache_payload, out)
+    return out
+
+
+def run_focused_scan(data, scan_x_mm=None, progress_cb=None):
+    """Laterally translated focused transmissions with scan-line DAS reconstruction.
+
+    Illuminates both the cyst interior and depth-matched lateral background ROIs
+    uniformly so CR and CNR are not biased by a single narrow focused beam.
+    """
+    base = Config.from_dict(data)
+    n_lines = int(data.get("n_lines", 23)) if scan_x_mm is None else len(scan_x_mm)
+    if scan_x_mm is None:
+        scan_x_mm = np.linspace(-4.4, 4.4, n_lines)
+    scan_x_mm = np.asarray(scan_x_mm, dtype=np.float64)
+    cache_payload = {**base.__dict__, "scan_x_mm": [round(float(v), 4) for v in scan_x_mm]}
+    cached = _disk_cache_get("focused_scan", cache_payload)
+    if cached is not None:
+        if progress_cb:
+            progress_cb(95, "Loaded cached focused scan")
+        return cached
+    x_ref = z_ref = cg = points = None
+    nearest_line = None
+    envs = {
+        "linear": {"fundamental": None, "harmonic": None},
+        "nonlinear": {"fundamental": None, "harmonic": None},
+    }
+    total_solves = len(scan_x_mm) * 2
+    solve_idx = 0
+    for li, fx in enumerate(scan_x_mm):
+        for mode_name, is_nl in (("linear", False), ("nonlinear", True)):
+            solve_idx += 1
+            if progress_cb:
+                pct = 10 + int(80 * (solve_idx - 1) / total_solves)
+                progress_cb(pct, f"Line {li + 1}/{len(scan_x_mm)} ({mode_name})")
+            cfg = Config(**{**base.__dict__, "mode": mode_name, "tx_mode": "focused", "focus_x_mm": float(fx)})
+            x, z, _, cg, points, elem_ix, rf, dt, tx_delays, array_z = _run_kwave(cfg, nonlinear=is_nl)
+            if nearest_line is None:
+                x_ref, z_ref = x, z
+                nearest_line = np.argmin(np.abs(x[:, None] - scan_x_mm[None, :]), axis=1)
+                for m in envs:
+                    for b in envs[m]:
+                        envs[m][b] = np.zeros((len(x), len(z)), dtype=np.float32)
+            col_idx = np.flatnonzero(nearest_line == li)
+            if not col_idx.size:
+                continue
+            rf_gated = _gate_rf(rf, dt)
+            _, env_cols = _das(
+                rf_gated, x[elem_ix], x, z, dt, base.f0_mhz * 1e6,
+                base.dz_mm, array_z, tx_delays, base.sound_speed, x_indices=col_idx,
+            )
+            for band in ("fundamental", "harmonic"):
+                envs[mode_name][band][col_idx, :] = env_cols[band]
+    if progress_cb:
+        progress_cb(92, "Computing B-mode images and ROI metrics")
+    metrics = {
+        mode_name: {band: _metrics(envs[mode_name][band], x_ref, z_ref, cg, points[1], points)
+                    for band in ("fundamental", "harmonic")}
+        for mode_name in ("linear", "nonlinear")
+    }
+    images_db = {
+        mode_name: {band: _db(envs[mode_name][band]).T.tolist()
+                    for band in ("fundamental", "harmonic")}
+        for mode_name in ("linear", "nonlinear")
+    }
+    image_peak_pa = {
+        mode_name: {band: float(np.max(envs[mode_name][band]))
+                    for band in ("fundamental", "harmonic")}
+        for mode_name in ("linear", "nonlinear")
+    }
+    out = {
+        "dx_mm": base.dx_mm,
+        "scan_x_mm": scan_x_mm.tolist(),
+        "x_mm": x_ref.tolist(),
+        "z_mm": z_ref.tolist(),
+        "cyst": list(cg),
+        "points": points,
+        "metrics": metrics,
+        "images_db": images_db,
+        "image_peak_pa": image_peak_pa,
+    }
+    _disk_cache_set("focused_scan", cache_payload, out)
+    return out
 
 
 def _harmonic_excess_rms(nonlinear_rf, linear_rf, time_us, f0):

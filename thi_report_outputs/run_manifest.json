@@ -6,10 +6,10 @@
     "mode": "nonlinear",
     "seed": 17,
     "elements": 32,
-    "nx": 272,
-    "nz": 400,
-    "dx_mm": 0.08,
-    "dz_mm": 0.08,
+    "nx": 368,
+    "nz": 544,
+    "dx_mm": 0.06,
+    "dz_mm": 0.06,
     "sound_speed": 1540.0,
     "density": 1050.0,
     "attenuation_db_cm_mhz": 0.5,
@@ -23,11 +23,11 @@
   "python": "3.13.18",
   "kwave_python": "0.6.2",
   "cupy": "14.2.0",
-  "reported_rf_sample_rate_mhz": 110.153,
+  "reported_rf_sample_rate_mhz": 146.87,
   "comparison_gains_db": {
     "fundamental": -0.01,
-    "second_harmonic_total_gain": 5.3,
-    "second_harmonic_nonlinear_excess_db_vs_linear": 3.87,
-    "second_harmonic_nonlinear_excess_rms_pa": 58.531
+    "second_harmonic_total_gain": 0.16,
+    "second_harmonic_nonlinear_excess_db_vs_linear": -14.69,
+    "second_harmonic_nonlinear_excess_rms_pa": 5.522
   }
 }
